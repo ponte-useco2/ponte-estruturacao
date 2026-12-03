@@ -149,7 +149,7 @@ export function BarraLink({
   nomeNode?: ReactNode;
 }) {
   return (
-    <Link prefetch={false} className="barra-btn" href={href} aria-label={aria} style={cor ? { ["--cc" as string]: cor } : undefined}>
+    <Link prefetch={false} rel="nofollow" className="barra-btn" href={href} aria-label={aria} style={cor ? { ["--cc" as string]: cor } : undefined}>
       <span>
         {nomeNode ?? <strong className="ab">{nome}</strong>}
         {sub ? <span className="sub t12">{sub}</span> : null}
@@ -178,7 +178,10 @@ export function BarraVazia({ nome, nomeNode }: { nome: string; nomeNode?: ReactN
   );
 }
 
-/** A paginação: links (funciona sem JavaScript), a atual com `aria-current`. */
+/**
+ * A paginação: links (funciona sem JavaScript), a atual com `aria-current`. Com `rel="nofollow"` (24/11/2026): cada
+ * página é um endereço com consulta, e o robô que as segue vai ao banco a cada uma (ver `emendas-indexacao.ts`).
+ */
 export function Paginacao({ pagina, paginas, url, rotulo, faixa }: { pagina: number; paginas: number; url: (p: number) => string; rotulo: string; faixa: string }) {
   return (
     <nav aria-label={rotulo} className="linha-flex" style={{ justifyContent: "space-between", gap: "12px 24px" }}>
@@ -186,7 +189,7 @@ export function Paginacao({ pagina, paginas, url, rotulo, faixa }: { pagina: num
       {paginas > 1 ? (
         <div className="linha-flex" style={{ gap: 8 }}>
           {pagina > 1 ? (
-            <Link prefetch={false} className="btn t14" href={url(pagina - 1)}>
+            <Link prefetch={false} rel="prev nofollow" className="btn t14" href={url(pagina - 1)}>
               ← Anterior
             </Link>
           ) : (
@@ -201,14 +204,14 @@ export function Paginacao({ pagina, paginas, url, rotulo, faixa }: { pagina: num
                   …
                 </span>
               ) : (
-                <Link prefetch={false} key={p} className="pag t14 num" href={url(p)} aria-current={p === pagina ? "page" : undefined} aria-label={`Página ${p}`}>
+                <Link prefetch={false} rel="nofollow" key={p} className="pag t14 num" href={url(p)} aria-current={p === pagina ? "page" : undefined} aria-label={`Página ${p}`}>
                   {p}
                 </Link>
               ),
             )}
           </div>
           {pagina < paginas ? (
-            <Link prefetch={false} className="btn t14" href={url(pagina + 1)}>
+            <Link prefetch={false} rel="next nofollow" className="btn t14" href={url(pagina + 1)}>
               Próxima →
             </Link>
           ) : (

@@ -16,6 +16,7 @@ import {
   type CanalEmenda,
 } from "@/lib/oportunidades/emendas-publico";
 import { lerAutor, lerAutores } from "@/lib/oportunidades/emendas-publico.server";
+import { indexacaoDoRecorte } from "@/lib/oportunidades/emendas-indexacao";
 import { Cabeca, CartoesDaSoma, Indisponivel, SemDadoPublicado, SerieAnual, TabelaDeSoma } from "../../_componentes/Pecas";
 import { TabelaDasLinhas } from "../../_componentes/TabelaDasLinhas";
 
@@ -25,12 +26,12 @@ type Props = {
 };
 
 /** O título leva o nome publicado (da lista dos autores, guardada em cache). */
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const c = codigoAutorPublicoDaUrl((await params).codigo);
   if (!c) return { title: "Autor não encontrado", robots: { index: false, follow: true } };
   const l = await lerAutores();
   const a = l.estado === "ok" ? l.autores.find((x) => x.codigo === c) : undefined;
-  return { title: a?.nome ? `${a.nome} (autor ${c})` : `Autor ${c}` };
+  return { title: a?.nome ? `${a.nome} (autor ${c})` : `Autor ${c}`, ...indexacaoDoRecorte(`/emendas/parlamentares/${c}`, await searchParams) };
 }
 
 /**

@@ -35,7 +35,7 @@ export function SeletorPeriodo({
       </span>
       <div role="group" aria-label="Período: ano da emenda" className="segs">
         {opcoes.map((o) => (
-          <Link prefetch={false} key={o.id} className="seg t14" href={urlDoPeriodo(o.periodo)} aria-current={mesmoPeriodo(o.periodo, periodo) ? "true" : undefined}>
+          <Link prefetch={false} rel="nofollow" key={o.id} className="seg t14" href={urlDoPeriodo(o.periodo)} aria-current={mesmoPeriodo(o.periodo, periodo) ? "true" : undefined}>
             {o.rotulo}
           </Link>
         ))}

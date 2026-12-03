@@ -51,6 +51,7 @@ import {
   type ConsultaInstrumentos,
   type Execucao,
 } from "@/lib/oportunidades/emendas-recorte";
+import { canonico } from "@/lib/oportunidades/emendas-indexacao";
 import { CopiarLink, FocoNoFragmento } from "../../_componentes/Navegador";
 import { Ajuda, COR_DO_CANAL, Datas, EtiquetaCanal, Indisponivel, Paginacao, SemDado, Trilha } from "../../_componentes/Percurso";
 
@@ -58,7 +59,8 @@ type Props = { params: Promise<{ codigo: string }>; searchParams: Promise<Record
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const c = codigoEmendaDaUrl((await params).codigo);
-  return c ? { title: `Emenda ${codigoLegivel(c)}` } : { title: "Emenda não encontrada", robots: { index: false, follow: true } };
+  // A ficha com a volta (`?de=`) é a mesma ficha: só o canônico, e continua indexável (ver `emendas-indexacao.ts`).
+  return c ? { title: `Emenda ${codigoLegivel(c)}`, ...canonico(`/emendas/emenda/${c}`) } : { title: "Emenda não encontrada", robots: { index: false, follow: true } };
 }
 
 const FORA = (

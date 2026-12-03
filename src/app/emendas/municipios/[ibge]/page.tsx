@@ -29,15 +29,16 @@ import {
   type Soma,
 } from "@/lib/oportunidades/emendas-recorte";
 import { dataBrasilia } from "@/lib/oportunidades/datas";
+import { indexacaoDoRecorte } from "@/lib/oportunidades/emendas-indexacao";
 import { BarraRecorte, SeletorPeriodo } from "../../_componentes/BarraRecorte";
 import { Ajuda, BarraLink, BarraVazia, COR_DO_CANAL, Datas, EtiquetaCanal, Indisponivel, PADRAO_DO_CANAL, SemDado, Trilha } from "../../_componentes/Percurso";
 
 type Props = { params: Promise<{ ibge: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const ibge = ibgeDaUrl((await params).ibge);
   const nome = ibge ? (await lerNomesDosMunicipios()).find((m) => m.ibge === ibge)?.nome : null;
-  return { title: nome ?? "Município" };
+  return { title: nome ?? "Município", ...(ibge ? indexacaoDoRecorte(`/emendas/municipios/${ibge}`, await searchParams) : {}) };
 }
 
 /**

@@ -246,12 +246,12 @@ export function Paginacao({ pagina, paginas, url }: { pagina: number; paginas: n
   return (
     <nav aria-label="Páginas da lista" className="em-paginacao">
       {pagina > 1 ? (
-        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(1)}>
+        <Link prefetch={false} rel="nofollow" className="pa-btn pa-btn-pequeno" href={url(1)}>
           « Primeira
         </Link>
       ) : null}
       {pagina > 1 ? (
-        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(pagina - 1)} rel="prev">
+        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(pagina - 1)} rel="prev nofollow">
           ‹ Anterior
         </Link>
       ) : null}
@@ -259,12 +259,12 @@ export function Paginacao({ pagina, paginas, url }: { pagina: number; paginas: n
         Página {inteiro(pagina)} de {inteiro(paginas)}
       </span>
       {pagina < paginas ? (
-        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(pagina + 1)} rel="next">
+        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(pagina + 1)} rel="next nofollow">
           Próxima ›
         </Link>
       ) : null}
       {pagina < paginas ? (
-        <Link prefetch={false} className="pa-btn pa-btn-pequeno" href={url(paginas)}>
+        <Link prefetch={false} rel="nofollow" className="pa-btn pa-btn-pequeno" href={url(paginas)}>
           Última »
         </Link>
       ) : null}

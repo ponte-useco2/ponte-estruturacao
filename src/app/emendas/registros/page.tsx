@@ -41,16 +41,21 @@ import {
   type Recorte,
 } from "@/lib/oportunidades/emendas-recorte";
 import { dataBrasilia } from "@/lib/oportunidades/datas";
+import { indexacaoDoRecorte } from "@/lib/oportunidades/emendas-indexacao";
 import { BarraRecorte, SeletorPeriodo } from "../_componentes/BarraRecorte";
 import { CopiarLink, FocoNaLinha } from "../_componentes/Navegador";
 import { Ajuda, Datas, EtiquetaCanal, Indisponivel, Paginacao, SemDado, Trilha } from "../_componentes/Percurso";
 
-export const metadata: Metadata = {
-  title: "Registros",
-  description: "Os registros (emenda × destino × instrumento) que compõem cada valor do portal, com os totais, a cobertura de cada medida e o arquivo do recorte.",
-};
-
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+/** Com recorte no endereço: `noindex, nofollow` e o canônico sem consulta (ver `emendas-indexacao.ts`). */
+export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
+  return {
+    title: "Registros",
+    description: "Os registros (emenda × destino × instrumento) que compõem cada valor do portal, com os totais, a cobertura de cada medida e o arquivo do recorte.",
+    ...indexacaoDoRecorte("/emendas/registros", await searchParams),
+  };
+}
 
 const X = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
@@ -169,7 +174,7 @@ export default async function Registros({ searchParams }: Props) {
         <div role="group" aria-label="Recorte" className="linha-flex" style={{ gap: 8 }}>
           <span className="chip-fixo t14">Período: {textoPeriodo(r.periodo)}</span>
           {r.municipio && nomeMun ? (
-            <Link prefetch={false} className="chip t14" href={urlRegistros(mudar(r, { municipio: null }))} aria-label={`Remover o município ${nomeMun} e ver a Paraíba inteira`}>
+            <Link prefetch={false} rel="nofollow" className="chip t14" href={urlRegistros(mudar(r, { municipio: null }))} aria-label={`Remover o município ${nomeMun} e ver a Paraíba inteira`}>
               Município: {nomeMun}
               {X}
             </Link>
@@ -181,7 +186,7 @@ export default async function Registros({ searchParams }: Props) {
             </Link>
           ))}
           {chips.length ? (
-            <Link prefetch={false} className="btn t14" href={urlRegistros(semFiltros)}>
+            <Link prefetch={false} rel="nofollow" className="btn t14" href={urlRegistros(semFiltros)}>
               Limpar filtros
             </Link>
           ) : null}
@@ -288,7 +293,7 @@ export default async function Registros({ searchParams }: Props) {
                 Aplicar os filtros
               </button>
               {chips.length ? (
-                <Link prefetch={false} className="btn t14" href={urlRegistros(semFiltros)}>
+                <Link prefetch={false} rel="nofollow" className="btn t14" href={urlRegistros(semFiltros)}>
                   Limpar filtros
                 </Link>
               ) : null}
@@ -355,7 +360,7 @@ export default async function Registros({ searchParams }: Props) {
                       aria-sort={ativa ? (r.ordem.desc ? "descending" : "ascending") : "none"}
                       className={c.numerica ? "direita" : undefined}
                     >
-                      <Link prefetch={false} className="ord" href={ordemLink(c.campo)}>
+                      <Link prefetch={false} rel="nofollow" className="ord" href={ordemLink(c.campo)}>
                         <span>{c.titulo}</span>
                         <span className="ord-i" aria-hidden="true">
                           {ativa ? (r.ordem.desc ? "↓" : "↑") : "⇅"}
@@ -458,10 +463,10 @@ export default async function Registros({ searchParams }: Props) {
               </p>
               <p className="t16 tinta-2">Remova um filtro ou alargue o período.</p>
               <div className="linha-flex" style={{ gap: 8 }}>
-                <Link prefetch={false} className="btn t14" href={urlRegistros(semFiltros)}>
+                <Link prefetch={false} rel="nofollow" className="btn t14" href={urlRegistros(semFiltros)}>
                   Limpar filtros
                 </Link>
-                <Link prefetch={false} className="btn t14" href={urlRegistros(mudar(r, { periodo: { de: 2019, ate: anoMax } }))}>
+                <Link prefetch={false} rel="nofollow" className="btn t14" href={urlRegistros(mudar(r, { periodo: { de: 2019, ate: anoMax } }))}>
                   Toda a série (2019–{anoMax})
                 </Link>
               </div>

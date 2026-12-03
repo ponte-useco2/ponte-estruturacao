@@ -13,7 +13,11 @@
  *   · a execução publicada (`emd_pub_execucao`) fica 10 minutos (a validade de sempre do cache de dados);
  *   · toda outra chamada leva na chave a execução das emendas e a do painel, do Pix e do fiscal (de onde vêm o objeto e
  *     o nome do município): execução nova, chave nova. Por isso ela pode ficar 6 horas na memória da instância e no
- *     cache comum (`cache-dados.server.ts`, com a validade própria desde 17/11/2026). Erro não se guarda.
+ *     cache comum (`cache-dados.server.ts`, com a validade própria desde 17/11/2026). Erro não vai ao cache comum.
+ *
+ * FALHA (24/11/2026, depois da sobrecarga de 20–21/11, ver `disjuntor.ts`): a leitura que falhou fica FALHA_VALIDADE_MS
+ * (2 minutos) na memória desta instância — a mesma página não reabre a consulta a cada visita —, e cinco falhas num minuto
+ * abrem o disjuntor por dois minutos: nesse tempo, o que não está guardado volta como `falha` sem ir ao banco.
  *
  * Os estados: função ausente (PGRST202, 42883: a oport_67 ainda não aplicada) e banco sem execução concluída viram
  * `sem_dado`; o outro erro, ou a chamada que passa de 8 s, vira `falha`, com `console.error` que diz onde e o código
@@ -23,6 +27,7 @@
 import { authConfigurada, clienteServidor } from "@/lib/supabase-auth";
 import { VALIDADE_DADOS_MS, chaveDaChamada } from "./cache-dados";
 import { camadaDoCacheDeDados } from "./cache-dados.server";
+import { criarDisjuntor } from "./disjuntor";
 import { ehEsquemaAusente } from "./esquema";
 import { criarMemoria } from "./memoria";
 import {
@@ -70,6 +75,15 @@ const TEMPO_LIMITE_MS = 8_000;
 const VALIDADE_PORTAL_S = 6 * 3600;
 /** Quantas chamadas de mil linhas correm juntas num arquivo (o banco tem ~1 GB de memória: devagar e sempre). */
 const PARALELAS = 3;
+/** Quanto a falha de uma chave fica na memória desta instância (a `falta` de `criarMemoria`). */
+const FALHA_VALIDADE_MS = 2 * 60_000;
+/** O disjuntor: cinco falhas em um minuto deixam o banco em paz por dois minutos (ver `disjuntor.ts`). */
+const disjuntor = criarDisjuntor({
+  limite: 5,
+  janelaMs: 60_000,
+  abertoMs: 2 * 60_000,
+  aoAbrir: () => console.error("emendas-publico: disjuntor aberto por 2 min (5 falhas de leitura em 1 min); o que não está em cache sai como falha"),
+});
 
 /** O que pode dar errado numa leitura: função ausente (`sem_dado`) ou outra coisa (`falha`). */
 type Problema = { problema: "sem_dado" | "falha" };
@@ -79,7 +93,8 @@ const estadoDe = (p: Problema): { estado: "sem_dado" } | { estado: "falha" } =>
 
 function problemaDe(onde: string, erro: Erro): Problema {
   if (ehEsquemaAusente(erro.code)) return { problema: "sem_dado" };
-  console.error(`emendas-publico (${onde}):`, erro.code ?? "sem código", erro.message);
+  // Com o disjuntor aberto, o aviso já saiu uma vez na abertura; repetir a cada visita só enche o log.
+  if (erro.code !== DISJUNTOR_ABERTO.error?.code) console.error(`emendas-publico (${onde}):`, erro.code ?? "sem código", erro.message);
   return { problema: "falha" };
 }
 
@@ -94,29 +109,42 @@ interface Chamada {
   faixa?: readonly [number, number];
 }
 
+/** A resposta de quem não foi ao banco porque o disjuntor estava aberto. */
+const DISJUNTOR_ABERTO: Resposta = { data: null, error: { message: "disjuntor aberto: banco poupado por 2 min", code: "disjuntor" } };
+
 async function executar(db: Banco, c: Chamada): Promise<Resposta> {
+  if (disjuntor.aberto()) return DISJUNTOR_ABERTO;
+  let r: Resposta;
   try {
     let q = db.rpc(c.funcao, c.args).select(c.colunas.join(","));
     for (const coluna of c.ordem ?? []) q = q.order(coluna, { ascending: true, nullsFirst: true });
     if (c.faixa) q = q.range(c.faixa[0], c.faixa[1]);
-    const r = await q.abortSignal(AbortSignal.timeout(TEMPO_LIMITE_MS));
-    return { data: r.data ?? null, error: r.error ? { message: r.error.message, code: r.error.code } : null };
+    const x = await q.abortSignal(AbortSignal.timeout(TEMPO_LIMITE_MS));
+    r = { data: x.data ?? null, error: x.error ? { message: x.error.message, code: x.error.code } : null };
   } catch (e) {
-    return { data: null, error: { message: e instanceof Error ? e.message : "falha na leitura", code: "excecao" } };
+    r = { data: null, error: { message: e instanceof Error ? e.message : "falha na leitura", code: "excecao" } };
   }
+  if (falhaPassageira(r)) disjuntor.falhou();
+  return r;
 }
 
 const guardavel = (r: Resposta) => r.error === null;
+/** A falha que pode passar (tempo, banco ocupado, rede): fica curta nesta instância. Função ausente não é passageira. */
+const falhaPassageira = (r: Resposta) => r.error !== null && !ehEsquemaAusente(r.error.code);
+const falta = { validadeMs: FALHA_VALIDADE_MS, e: falhaPassageira };
 const memoriaDaExecucao = criarMemoria<Resposta>({
   validadeMs: VALIDADE_DADOS_MS,
   maximo: 1,
   guardar: guardavel,
+  // Mais curta que a das chamadas: a execução abre TODA página, e um tropeço isolado não deve fechar o portal 2 min.
+  falta: { validadeMs: 30_000, e: falhaPassageira },
   compartilhada: camadaDoCacheDeDados<Resposta>({ leitor: "emendas-publico-execucao", guardavel }),
 });
 const memoriaDasChamadas = criarMemoria<Resposta>({
   validadeMs: VALIDADE_PORTAL_S * 1000,
   maximo: 300,
   guardar: guardavel,
+  falta,
   compartilhada: camadaDoCacheDeDados<Resposta>({ leitor: "emendas-publico", guardavel, validadeS: VALIDADE_PORTAL_S }),
 });
 /** As páginas de mil linhas dos arquivos: poucas por instância (cada uma tem ~1 MB). */
@@ -124,6 +152,7 @@ const memoriaDosArquivos = criarMemoria<Resposta>({
   validadeMs: VALIDADE_PORTAL_S * 1000,
   maximo: 30,
   guardar: guardavel,
+  falta,
   compartilhada: camadaDoCacheDeDados<Resposta>({ leitor: "emendas-publico-arquivo", guardavel, validadeS: VALIDADE_PORTAL_S }),
 });
 
