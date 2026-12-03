@@ -60,7 +60,7 @@ export default function RootLayout({
         className={`${inter.variable} ${plusJakartaSans.variable} antialiased text-slate-900 bg-white font-sans`}
       >
         {children}
-        <Medicao />
+        {process.env.SITE_NA_CLOUDFLARE !== "1" && <Medicao />}
       </body>
     </html>
   );

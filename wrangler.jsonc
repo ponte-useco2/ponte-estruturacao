@@ -1,0 +1,53 @@
+{
+  // Configuração do site na Cloudflare (Workers, pelo adaptador OpenNext). As chaves e senhas não ficam aqui: entram como
+  // segredos, com `wrangler secret put`, na etapa de publicação.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ponte-site",
+  "main": "cloudflare/worker.mjs", // o site montado em .open-next, com o cache da borda e o agendador
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+
+  // Os arquivos que o site lê do disco (src/dados e src/conteudo/doe) vão dentro do código do Worker, e não como arquivo
+  // estático, que é público. A montagem já os copia para esta pasta, e o `fs` do Worker os encontra em /bundle/src/….
+  "base_dir": ".open-next/server-functions/default",
+  "find_additional_modules": true,
+  "rules": [{ "type": "Text", "globs": ["src/dados/*.json"], "fallthrough": true }], // os .html já são texto por padrão
+
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+    // "none": /planeje.html continua sendo /planeje.html, e /diagnostico-sbce continua sendo a página, e não o arquivo de mesmo nome
+    "html_handling": "none",
+    "not_found_handling": "none",
+    // o Worker atende antes do arquivo, para os cabeçalhos de segurança do next.config.ts valerem em tudo; só os arquivos
+    // com hash no nome saem direto (pedido sem custo), com o cache de public/_headers
+    "run_worker_first": ["/*", "!/_next/static/*"]
+  },
+
+  // O cache da Cloudflare não separa visitantes: só a entrada dos arquivos abertos pode usar. A chave geral `cache` ligaria no
+  // site inteiro, inclusive nas páginas com login.
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "ArquivosAbertos": { "type": "worker", "cache": { "enabled": true } }
+  },
+
+  // Enquanto a Vercel cuida dos horários, nenhum aqui, ou cada tarefa roda em dobro. Na troca do domínio, entram os três do
+  // vercel.json, e o teste não aceita outra coisa. A lista vazia é de propósito: sem ela, ficam ligados os já publicados.
+  "triggers": { "crons": [] },
+
+  // Fica gravado o que o programa escreve, e não cada pedido: a busca do Mapa leva na consulta o nome ou o CPF procurado.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
+
+  // O endereço de teste (workers.dev) fica fora do Google por cloudflare/worker.mjs. Uma prévia por versão criaria outros.
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "ponte-site" }],
+  "r2_buckets": [{ "binding": "NEXT_INC_CACHE_R2_BUCKET", "bucket_name": "ponte-site-cache" }],
+  "d1_databases": [{ "binding": "NEXT_TAG_CACHE_D1", "database_name": "ponte-site-etiquetas", "database_id": "00000000-0000-0000-0000-000000000000" }]
+}

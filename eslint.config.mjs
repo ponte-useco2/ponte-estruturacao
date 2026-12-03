@@ -14,6 +14,9 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Saída do sincronizador de design (gitignored): código gerado e minificado.
     "ds-bundle/**",
+    // Montagem para a Cloudflare: código gerado.
+    ".open-next/**",
+    ".wrangler/**",
     ".ds-sync/**",
   ]),
 ]);

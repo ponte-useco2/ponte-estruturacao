@@ -14,8 +14,9 @@ import {
   nomeDoArquivo,
   reais,
   type CampoDicionario,
-  type ExecucaoPublica,
+  type Metadados,
 } from "@/lib/oportunidades/emendas-publico";
+import { criarArquivo, emPartes } from "@/lib/oportunidades/arquivo-em-partes";
 import {
   lerArquivoDaPf,
   lerArquivoDeLinhas,
@@ -23,6 +24,7 @@ import {
   lerArquivoDoCatalogo,
   lerArquivoDoRecorte,
   type LeituraArquivo,
+  type Receber,
 } from "@/lib/oportunidades/emendas-publico.server";
 import {
   DICIONARIO_RECORTE,
@@ -38,6 +40,7 @@ import {
   slugFuncao,
   textoPeriodo,
   totaisDoArquivo,
+  type RegistroExportado,
 } from "@/lib/oportunidades/emendas-recorte";
 
 /**
@@ -57,54 +60,40 @@ import {
  * fórmula, os códigos como ="…"), com o cabeçalho na PRIMEIRA linha (sem notas em cima: a fonte, a data e a licença vão
  * no nome do arquivo, no JSON e na página de dados). JSON: `{ metadados, campos, linhas }`, cada linha uma lista na ordem de `campos`.
  *
- * Tudo ou nada: se uma das chamadas ao banco falha, o arquivo inteiro vira 503 (nunca um arquivo pela metade). O corpo
- * vai em partes (stream), e a CDN guarda a resposta por 6 horas (o dado muda uma vez por semana).
+ * Tudo ou nada: se uma das chamadas ao banco falha, o arquivo inteiro vira 503 (nunca um arquivo pela metade). Cada página
+ * de mil linhas vira bytes e é solta (`arquivo-em-partes.ts`), o corpo vai em partes (stream), e a CDN guarda a resposta por
+ * 6 horas (o dado muda uma vez por semana).
  */
 export const dynamic = "force-dynamic";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://ponteprojetos.com.br";
 const CACHE_PUBLICO = "public, max-age=0, s-maxage=21600, stale-while-revalidate=86400";
-const PARTE = 256 * 1024;
+
+const tipo = (formato: "csv" | "json", nome: string) =>
+  formato === "csv"
+    ? { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${nome}"` }
+    : { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `inline; filename="${nome}"` };
 
 function erro(status: number, texto: string): Response {
   return new Response(texto, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-/** O corpo em partes de 256 kB: arquivo grande sem um corpo único na memória da resposta. */
-function emPartes(texto: string): ReadableStream<Uint8Array> {
-  const bytes = new TextEncoder().encode(texto);
-  let i = 0;
-  return new ReadableStream<Uint8Array>({
-    pull(controle) {
-      if (i >= bytes.length) {
-        controle.close();
-        return;
-      }
-      controle.enqueue(bytes.subarray(i, i + PARTE));
-      i += PARTE;
-    },
-  });
-}
-
-function responder<T>(
-  leitura: LeituraArquivo<T>,
+async function responder<T>(
+  ler: (receber: Receber<T>) => Promise<LeituraArquivo>,
   o: { dicionario: readonly CampoDicionario<T>[]; formato: "csv" | "json"; base: string; titulo: string; descricao: string; recorte?: string[] },
-): Response {
+): Promise<Response> {
+  const arquivo = criarArquivo<T, Metadados>(o.formato, (linhas, meta) => (o.formato === "csv" ? csvDe(o.dicionario, linhas) : jsonDe(o.dicionario, linhas, meta)));
+  const leitura = await ler(arquivo.pagina);
   if (leitura.estado === "sem_dado") return erro(404, "Dado ainda não publicado.");
   if (leitura.estado !== "ok") return erro(503, "A consulta não respondeu agora. Tente de novo em alguns minutos.");
   if (leitura.truncado) return erro(503, "O recorte passou do tamanho máximo do arquivo. Use um filtro.");
-  const execucao: ExecucaoPublica = leitura.execucao;
+  const { execucao } = leitura;
   const nome = nomeDoArquivo(o.base, execucao.dadoAte, o.formato);
   const cabecalhos: Record<string, string> = {
     "Cache-Control": CACHE_PUBLICO,
     "Access-Control-Allow-Origin": "*",
     "X-Content-Type-Options": "nosniff",
   };
-  if (o.formato === "csv") {
-    return new Response(emPartes(csvDe(o.dicionario, leitura.linhas)), {
-      headers: { ...cabecalhos, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${nome}"` },
-    });
-  }
   const meta = metadados({
     titulo: o.titulo,
     descricao: o.descricao,
@@ -112,22 +101,32 @@ function responder<T>(
     geradoEm: new Date().toISOString(),
     site: SITE_URL,
     recorte: o.recorte,
-    total: leitura.linhas.length,
+    total: arquivo.linhas(),
   });
-  return new Response(emPartes(jsonDe(o.dicionario, leitura.linhas, meta)), {
-    headers: { ...cabecalhos, "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `inline; filename="${nome}"` },
-  });
+  return new Response(emPartes(arquivo.fechar(meta)), { headers: { ...cabecalhos, ...tipo(o.formato, nome) } });
 }
 
 /** O arquivo do recorte da versão 2: os mesmos registros e totais da tela de registros com o mesmo endereço. */
 async function recorteV2(sp: URLSearchParams, formato: "csv" | "json"): Promise<Response> {
   const r = lerRecorte(sp, anoAtualBrasilia());
-  const l = await lerArquivoDoRecorte(r);
+  const campos = DICIONARIO_RECORTE.map((d) => d.campo);
+  const emReais = DICIONARIO_RECORTE.map((d) => d.tipo === "número (reais)");
+  // Os reais com duas casas (0.00), como no dicionário: `jsonComReais`.
+  const arquivo = criarArquivo<RegistroExportado, object>(formato, (linhas, meta) =>
+    formato === "csv"
+      ? csvDoRecorte(linhas)
+      : jsonComReais({ metadados: meta, campos, linhas: linhas.map((x) => campos.map((c, i) => (emReais[i] ? reais(x[c]) : x[c]) ?? null)) }),
+  );
+  // o nome de cada função de governo, na primeira linha em que aparece (a descrição do recorte usa)
+  const funcoes = new Set<string>();
+  const l = await lerArquivoDoRecorte(r, (pagina) => {
+    for (const x of pagina) if (x.funcao) funcoes.add(x.funcao);
+    arquivo.pagina(pagina.map((x) => exportado(registroDaLinha(x))));
+  });
   if (l.estado === "sem_dado") return erro(404, "Dado ainda não publicado.");
   if (l.estado !== "ok") return erro(503, "A consulta não respondeu agora. Tente de novo em alguns minutos.");
   if (l.truncado) return erro(503, "O recorte passou do tamanho máximo do arquivo. Use um filtro ou os arquivos por ano.");
   const nomeMun = r.municipio ? (l.municipios.find((m) => m.ibge === r.municipio)?.nome ?? null) : null;
-  const linhas = l.linhas.map((x) => exportado(registroDaLinha(x)));
   const nome = nomeDoArquivoDoRecorte(r, nomeMun, formato);
   const cabecalhos: Record<string, string> = {
     "Cache-Control": CACHE_PUBLICO,
@@ -135,15 +134,10 @@ async function recorteV2(sp: URLSearchParams, formato: "csv" | "json"): Promise<
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex",
   };
-  if (formato === "csv") {
-    return new Response(emPartes(csvDoRecorte(linhas)), {
-      headers: { ...cabecalhos, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${nome}"` },
-    });
-  }
   const recorte = descreverRecorte(r, {
     municipio: nomeMun,
     autoria: (c) => nomeDaAutoria(c, l.autores.find((a) => a.codigo === c)?.nome ?? null),
-    funcao: (f) => l.linhas.find((x) => x.funcao && slugFuncao(x.funcao) === f)?.funcao ?? f.replace(/-/g, " "),
+    funcao: (f) => [...funcoes].find((x) => slugFuncao(x) === f) ?? f.replace(/-/g, " "),
   });
   const meta = {
     ...metadados({
@@ -154,19 +148,13 @@ async function recorteV2(sp: URLSearchParams, formato: "csv" | "json"): Promise<
       geradoEm: new Date().toISOString(),
       site: SITE_URL,
       recorte,
-      total: linhas.length,
+      total: arquivo.linhas(),
     }),
     periodo: notaDoPeriodo(r.periodo, l.execucao.dadoAte),
     totais: Object.fromEntries(Object.entries(totaisDoArquivo(l.soma)).map(([k, v]) => [k, /^registros|^emendas/.test(k) ? v : reais(v)])),
     ausencias: "A coluna `ausencias` diz, em cada registro, os campos sem dado e o motivo (\"campo: motivo | campo: motivo\"). Zero é valor e não aparece ali.",
   };
-  const campos = DICIONARIO_RECORTE.map((d) => d.campo);
-  const emReais = DICIONARIO_RECORTE.map((d) => d.tipo === "número (reais)");
-  // Os reais com duas casas (0.00), como no dicionário: `jsonComReais`.
-  const corpo = jsonComReais({ metadados: meta, campos, linhas: linhas.map((x) => campos.map((c, i) => (emReais[i] ? reais(x[c]) : x[c]) ?? null)) });
-  return new Response(emPartes(corpo), {
-    headers: { ...cabecalhos, "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `inline; filename="${nome}"` },
-  });
+  return new Response(emPartes(arquivo.fechar(meta)), { headers: { ...cabecalhos, ...tipo(formato, nome) } });
 }
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ arquivo: string }> }) {
@@ -177,7 +165,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ arqu
 
   if (arquivo.conjunto === "ano") {
     const ano = arquivo.ano;
-    return responder(await lerArquivoDoAno(ano), {
+    return responder((receber) => lerArquivoDoAno(ano, receber), {
       dicionario: DICIONARIO_LINHAS,
       formato,
       base: `linhas-${ano}`,
@@ -191,7 +179,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ arqu
     const consulta = conjunto === "recorte" ? lerConsulta(sp) : lerConsulta(new URLSearchParams());
     const fixo = conjunto === "recorte" ? lerRecorteFixo(sp) : {};
     const recorte = conjunto === "recorte" ? descreverConsulta(consulta, fixo) : [];
-    return responder(await lerArquivoDeLinhas(consulta, fixo), {
+    return responder((receber) => lerArquivoDeLinhas(consulta, fixo, receber), {
       dicionario: DICIONARIO_LINHAS,
       formato,
       base: conjunto === "recorte" && recorte.length ? "recorte" : "linhas",
@@ -202,7 +190,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ arqu
     });
   }
   if (conjunto === "catalogo") {
-    return responder(await lerArquivoDoCatalogo(), {
+    return responder(lerArquivoDoCatalogo, {
       dicionario: DICIONARIO_CATALOGO,
       formato,
       base: "execucao-orcamentaria",
@@ -211,7 +199,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ arqu
         "Empenhado, liquidado, pago, restos a pagar pagos e cancelados e o que falta pagar, só nas linhas do arquivo do Portal com a Paraíba na localidade. Critério 17.3 do PNTP 2026 (referência). Não se soma às linhas por forma de repasse.",
     });
   }
-  return responder(await lerArquivoDaPf(), {
+  return responder(lerArquivoDaPf, {
     dicionario: DICIONARIO_PF,
     formato,
     base: "pessoa-fisica",

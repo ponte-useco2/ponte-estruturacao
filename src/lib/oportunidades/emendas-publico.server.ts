@@ -147,11 +147,15 @@ const memoriaDasChamadas = criarMemoria<Resposta>({
   falta,
   compartilhada: camadaDoCacheDeDados<Resposta>({ leitor: "emendas-publico", guardavel, validadeS: VALIDADE_PORTAL_S }),
 });
-/** As páginas de mil linhas dos arquivos: poucas por instância (cada uma tem ~1 MB). */
+/**
+ * As páginas de mil linhas dos arquivos. A que deu certo não fica na instância (`guardar` recusa): 23 páginas abertas em
+ * objetos ocupavam ~50 MB por 6 horas, e a instância da Cloudflare tem 128 MB. Quem guarda é o cache comum. A falha, que é
+ * pequena, fica os 2 minutos de sempre, e dois pedidos ao mesmo tempo da mesma página dividem uma leitura só.
+ */
 const memoriaDosArquivos = criarMemoria<Resposta>({
   validadeMs: VALIDADE_PORTAL_S * 1000,
   maximo: 30,
-  guardar: guardavel,
+  guardar: () => false,
   falta,
   compartilhada: camadaDoCacheDeDados<Resposta>({ leitor: "emendas-publico-arquivo", guardavel, validadeS: VALIDADE_PORTAL_S }),
 });
@@ -530,43 +534,55 @@ export async function lerMunicipio(ibge: string, c: ConsultaLista): Promise<Leit
 
 // ================================================================ os arquivos de dados abertos
 
-export type LeituraArquivo<T> = Leitura<{ execucao: ExecucaoPublica; linhas: T[]; total: number; truncado: boolean }>;
+/** O que o leitor de um arquivo devolve: as linhas vão antes, página a página, a quem monta o arquivo (`arquivo-em-partes.ts`). */
+export type LeituraArquivo = Leitura<{ execucao: ExecucaoPublica; truncado: boolean }>;
+/** Recebe cada página, na ordem, e não a guarda. */
+export type Receber<T> = (linhas: readonly T[]) => void;
 
 /**
- * Todas as linhas de um recorte (o arquivo completo é o recorte sem filtro), em chamadas de mil: a primeira diz o total,
- * as outras correm `PARALELAS` por vez. Tudo ou nada: uma chamada que falha derruba o arquivo (nunca um arquivo pela
- * metade). Teto: `MAX_PAGINAS_ARQUIVO` chamadas (`truncado` diz se passou).
+ * Todas as linhas de uma leitura, em chamadas de mil: a primeira diz o total, as outras correm `PARALELAS` por vez, e cada
+ * página é entregue na ordem e solta. Tudo ou nada: uma chamada que falha derruba a leitura, e quem recebe joga fora o que
+ * já tinha (nunca um arquivo pela metade). Teto: `MAX_PAGINAS_ARQUIVO` chamadas (`truncado` diz se passou).
  */
-export async function lerArquivoDeLinhas(c: ConsultaLista, fixo: RecorteFixo): Promise<LeituraArquivo<LinhaPublica>> {
+async function percorrer(pagina: (deslocamento: number) => ReturnType<typeof pedirLinhas>, receber: Receber<LinhaPublica>) {
+  const primeira = await pagina(0);
+  if (ehProblema(primeira)) return primeira;
+  const total = primeira.total ?? 0;
+  const { soma } = primeira;
+  const paginas = Math.min(MAX_PAGINAS_ARQUIVO, Math.ceil(total / LINHAS_POR_CHAMADA));
+  let lidas = primeira.linhas.length;
+  receber(primeira.linhas);
+  for (let p = 1; p < paginas; p += PARALELAS) {
+    const lote = await Promise.all(Array.from({ length: Math.min(PARALELAS, paginas - p) }, (_, i) => pagina((p + i) * LINHAS_POR_CHAMADA)));
+    for (const r of lote) {
+      if (ehProblema(r)) return r;
+      lidas += r.linhas.length;
+      receber(r.linhas);
+    }
+  }
+  return { total, soma, truncado: total > lidas };
+}
+
+/** Todas as linhas de um recorte; o arquivo completo é o recorte sem filtro. */
+export async function lerArquivoDeLinhas(c: ConsultaLista, fixo: RecorteFixo, receber: Receber<LinhaPublica>): Promise<LeituraArquivo> {
   const a = await abrir();
   if (ehProblema(a)) return estadoDe(a);
   const { db, execucao } = a;
-  const pagina = (deslocamento: number) =>
-    pedirLinhas(db, execucao, "arquivo das linhas", argumentosDaLista({ ...c, pagina: 1 }, fixo, { limite: LINHAS_POR_CHAMADA, deslocamento }), memoriaDosArquivos);
-  const primeira = await pagina(0);
-  if (ehProblema(primeira)) return estadoDe(primeira);
-  const total = primeira.total ?? 0;
-  const paginas = Math.min(MAX_PAGINAS_ARQUIVO, Math.ceil(total / LINHAS_POR_CHAMADA));
-  const linhas = [...primeira.linhas];
-  for (let p = 1; p < paginas; p += PARALELAS) {
-    const lote = await Promise.all(
-      Array.from({ length: Math.min(PARALELAS, paginas - p) }, (_, i) => pagina((p + i) * LINHAS_POR_CHAMADA)),
-    );
-    for (const r of lote) {
-      if (ehProblema(r)) return estadoDe(r);
-      linhas.push(...r.linhas);
-    }
-  }
-  return { estado: "ok", execucao, linhas, total, truncado: total > linhas.length };
+  const r = await percorrer(
+    (deslocamento) =>
+      pedirLinhas(db, execucao, "arquivo das linhas", argumentosDaLista({ ...c, pagina: 1 }, fixo, { limite: LINHAS_POR_CHAMADA, deslocamento }), memoriaDosArquivos),
+    receber,
+  );
+  return ehProblema(r) ? estadoDe(r) : { estado: "ok", execucao, truncado: r.truncado };
 }
 
 /** As linhas de um ano da emenda: o arquivo por ano, o caminho principal dos dados abertos (cada um bem abaixo de 4,5 MB). */
-export function lerArquivoDoAno(ano: number): Promise<LeituraArquivo<LinhaPublica>> {
-  return lerArquivoDeLinhas(consultaDoAno(ano), {});
+export function lerArquivoDoAno(ano: number, receber: Receber<LinhaPublica>): Promise<LeituraArquivo> {
+  return lerArquivoDeLinhas(consultaDoAno(ano), {}, receber);
 }
 
 /** A execução orçamentária do catálogo, só as linhas com a PB na localidade (17.3). */
-export async function lerArquivoDoCatalogo(): Promise<LeituraArquivo<LinhaCatalogo>> {
+export async function lerArquivoDoCatalogo(receber: Receber<LinhaCatalogo>): Promise<LeituraArquivo> {
   const a = await abrir();
   if (ehProblema(a)) return estadoDe(a);
   const r = await todas<LinhaCatalogo>(
@@ -577,11 +593,12 @@ export async function lerArquivoDoCatalogo(): Promise<LeituraArquivo<LinhaCatalo
     memoriaDosArquivos,
   );
   if (ehProblema(r)) return estadoDe(r);
-  return { estado: "ok", execucao: a.execucao, linhas: r.map(catalogoDoBanco), total: r.length, truncado: false };
+  receber(r.map(catalogoDoBanco));
+  return { estado: "ok", execucao: a.execucao, truncado: false };
 }
 
 /** A pessoa física somada, por emenda e ano. */
-export async function lerArquivoDaPf(): Promise<LeituraArquivo<PfPublica>> {
+export async function lerArquivoDaPf(receber: Receber<PfPublica>): Promise<LeituraArquivo> {
   const a = await abrir();
   if (ehProblema(a)) return estadoDe(a);
   const r = await todas<PfPublica>(a.db, a.execucao, "arquivo da pessoa física", {
@@ -591,7 +608,8 @@ export async function lerArquivoDaPf(): Promise<LeituraArquivo<PfPublica>> {
     ordem: ["codigo", "ano"],
   });
   if (ehProblema(r)) return estadoDe(r);
-  return { estado: "ok", execucao: a.execucao, linhas: r.map(pfDoBanco), total: r.length, truncado: false };
+  receber(r.map(pfDoBanco));
+  return { estado: "ok", execucao: a.execucao, truncado: false };
 }
 
 // ================================================================ versão 2 do desenho: o recorte no endereço
@@ -602,23 +620,17 @@ const nomesDe = (ms: readonly MunicipioPublico[]): NomesDosMunicipios =>
   ms.filter((m) => m.grupo === "municipio" && m.ibge).map((m) => ({ ibge: m.ibge as string, nome: m.nome }));
 const SOMA_VAZIA: Soma = { registros: 0, emendas: 0, previsto: 0, comPrevisto: 0, empenhado: 0, comEmpenhado: 0, realizado: 0 };
 
-/** Todas as linhas de um recorte, em chamadas de mil (a primeira diz o total; as outras correm `PARALELAS` por vez). */
-async function todasDoRecorte(db: Banco, e: ExecucaoPublica, r: Recorte, onde: string, memoria = memoriaDasChamadas) {
-  const pagina = (deslocamento: number) =>
-    pedirLinhas(db, e, onde, argumentosDoRecorte(r, { limite: LINHAS_POR_CHAMADA, deslocamento }), memoria);
-  const primeira = await pagina(0);
-  if (ehProblema(primeira)) return primeira;
-  const total = primeira.total ?? 0;
-  const paginas = Math.min(MAX_PAGINAS_ARQUIVO, Math.ceil(total / LINHAS_POR_CHAMADA));
-  const linhas = [...primeira.linhas];
-  for (let p = 1; p < paginas; p += PARALELAS) {
-    const lote = await Promise.all(Array.from({ length: Math.min(PARALELAS, paginas - p) }, (_, i) => pagina((p + i) * LINHAS_POR_CHAMADA)));
-    for (const x of lote) {
-      if (ehProblema(x)) return x;
-      linhas.push(...x.linhas);
-    }
-  }
-  return { linhas, total, soma: primeira.soma ?? SOMA_VAZIA, truncado: total > linhas.length };
+/** As páginas de um recorte, entregues na ordem (`percorrer`). */
+async function paginasDoRecorte(db: Banco, e: ExecucaoPublica, r: Recorte, onde: string, receber: Receber<LinhaPublica>, memoria = memoriaDasChamadas) {
+  const x = await percorrer((deslocamento) => pedirLinhas(db, e, onde, argumentosDoRecorte(r, { limite: LINHAS_POR_CHAMADA, deslocamento }), memoria), receber);
+  return ehProblema(x) ? x : { ...x, soma: x.soma ?? SOMA_VAZIA };
+}
+
+/** Todas as linhas de um recorte juntas, para a página que as mostra (a do município). */
+async function todasDoRecorte(db: Banco, e: ExecucaoPublica, r: Recorte, onde: string) {
+  const linhas: LinhaPublica[] = [];
+  const x = await paginasDoRecorte(db, e, r, onde, (l) => void linhas.push(...l));
+  return ehProblema(x) ? x : { ...x, linhas };
 }
 
 const recorteDoMunicipio = (ibge: string, p: Periodo): Recorte => ({
@@ -745,19 +757,18 @@ export type LeituraArquivoDoRecorte = Leitura<{
   execucao: ExecucaoPublica;
   municipios: NomesDosMunicipios;
   autores: { codigo: string; nome: string | null }[];
-  linhas: LinhaPublica[];
   soma: Soma;
   truncado: boolean;
 }>;
 
-/** O recorte INTEIRO para o arquivo (todas as páginas, na ordem da tela). Tudo ou nada. */
-export async function lerArquivoDoRecorte(r: Recorte): Promise<LeituraArquivoDoRecorte> {
+/** O recorte INTEIRO para o arquivo (todas as páginas, na ordem da tela, entregues a `receber`). Tudo ou nada. */
+export async function lerArquivoDoRecorte(r: Recorte, receber: Receber<LinhaPublica>): Promise<LeituraArquivoDoRecorte> {
   const a = await abrir();
   if (ehProblema(a)) return estadoDe(a);
   const [ms, au, x] = await Promise.all([
     municipios(a.db, a.execucao),
     r.autoria.length ? autores(a.db, a.execucao) : Promise.resolve([] as AutorPublico[]),
-    todasDoRecorte(a.db, a.execucao, r, "arquivo do recorte", memoriaDosArquivos),
+    paginasDoRecorte(a.db, a.execucao, r, "arquivo do recorte", receber, memoriaDosArquivos),
   ]);
   if (ehProblema(ms)) return estadoDe(ms);
   if (ehProblema(au)) return estadoDe(au);
@@ -767,7 +778,6 @@ export async function lerArquivoDoRecorte(r: Recorte): Promise<LeituraArquivoDoR
     execucao: a.execucao,
     municipios: nomesDe(ms),
     autores: au.map((y) => ({ codigo: y.codigo, nome: y.nome })),
-    linhas: x.linhas,
     soma: x.soma,
     truncado: x.truncado,
   };

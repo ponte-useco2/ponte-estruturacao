@@ -83,6 +83,9 @@ export function consumir(chave: string, { limite, janelaMs }: OpcoesFreio): bool
  */
 export async function origemDoPedido(prefixo: string): Promise<string> {
   const h = await headers();
-  const ip = (h.get("x-forwarded-for") || "").split(",")[0].trim() || "sem-ip";
+  // Na Cloudflare, o endereço de quem pede vem em CF-Connecting-IP, escrito por ela; o x-forwarded-for pode trazer, no
+  // começo, o que o visitante mandou. Fora dela é o contrário: CF-Connecting-IP é texto do visitante e não vale.
+  const naCloudflare = globalThis.navigator?.userAgent === "Cloudflare-Workers";
+  const ip = (naCloudflare && h.get("cf-connecting-ip")) || (h.get("x-forwarded-for") || "").split(",")[0].trim() || "sem-ip";
   return `${prefixo}:${ip}`;
 }

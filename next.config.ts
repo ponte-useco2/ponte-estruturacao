@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
    * framework a quem procura site com falha conhecida, e não serve a ninguém.
    */
   poweredByHeader: false,
+  /** "1" só na montagem da Cloudflare, posto por open-next.config.ts. */
+  env: { SITE_NA_CLOUDFLARE: process.env.SITE_NA_CLOUDFLARE ?? "" },
   experimental: {
     serverActions: {
       /**
@@ -104,8 +106,12 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/mapa/diario-oficial/peca/[peca]": ["./src/conteudo/doe/*.html"],
   },
+  /**
+   * `beforeFiles`, e não a lista simples: na Cloudflare, o adaptador OpenNext só procura arquivo de public/ depois desta
+   * fase, e as duas davam 404. Na Vercel o resultado é o mesmo, porque nenhum arquivo ou página disputa estes endereços.
+   */
   async rewrites() {
-    return [
+    return { beforeFiles: [
       // Hotpage estática servida de public/planeje.html
       { source: "/planeje", destination: "/planeje.html" },
 
@@ -118,7 +124,7 @@ const nextConfig: NextConfig = {
       // e decide entre a proposta e o aviso de suspensão. O HTML saiu de
       // public/ para src/conteudo/ — em public/ ele continuaria acessível
       // pelo endereço direto .html e a suspensão seria contornável.
-    ];
+    ], afterFiles: [], fallback: [] };
   },
   async redirects() {
     return [
